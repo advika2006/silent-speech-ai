@@ -10,7 +10,7 @@ import asyncio
 from typing import Optional
 
 try:
-    import google.generativeai as genai
+    from google import genai
 except ImportError:
     genai = None
 
@@ -20,15 +20,16 @@ class GeminiClient:
 
     def __init__(self, api_key: Optional[str] = None):
         self.api_key = api_key or os.getenv("GEMINI_API_KEY", "")
-        self.model = None
+        self.client = None
         self._initialized = False
         self._cache: dict[str, list[str]] = {}
         self._context_buffer: list[str] = []
+        self._model_name = "gemini-2.0-flash"
 
     def initialize(self) -> bool:
         """Initialize the Gemini client."""
         if not genai:
-            print("Warning: google-generativeai not installed.")
+            print("Warning: google-genai not installed.")
             return False
 
         if not self.api_key:
@@ -36,13 +37,20 @@ class GeminiClient:
             return False
 
         try:
-            genai.configure(api_key=self.api_key)
-            self.model = genai.GenerativeModel("gemini-1.5-flash")
+            self.client = genai.Client(api_key=self.api_key)
             self._initialized = True
             return True
         except Exception as e:
             print(f"Failed to initialize Gemini: {e}")
             return False
+
+    def _generate(self, prompt: str) -> str:
+        """Synchronous wrapper for Gemini generation."""
+        response = self.client.models.generate_content(
+            model=self._model_name,
+            contents=prompt,
+        )
+        return response.text
 
     async def complete_sentence(
         self, partial_text: str, num_suggestions: int = 5
@@ -60,7 +68,6 @@ class GeminiClient:
         if not partial_text.strip():
             return []
 
-        # Check cache
         cache_key = partial_text.strip().lower()
         if cache_key in self._cache:
             return self._cache[cache_key]
@@ -81,13 +88,13 @@ Consider common conversational phrases and the context.
 Return ONLY the completed sentences, one per line, without numbering or bullets.
 Keep completions concise and natural."""
 
-            response = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: self.model.generate_content(prompt)
+            response_text = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: self._generate(prompt)
             )
 
             suggestions = [
                 line.strip()
-                for line in response.text.strip().split("\n")
+                for line in response_text.strip().split("\n")
                 if line.strip()
             ][:num_suggestions]
 
@@ -120,10 +127,10 @@ Only return the corrected text, nothing else.
 Input: "{text}"
 Corrected:"""
 
-            response = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: self.model.generate_content(prompt)
+            response_text = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: self._generate(prompt)
             )
-            return response.text.strip().strip('"')
+            return response_text.strip().strip('"')
 
         except Exception as e:
             print(f"Grammar correction error: {e}")
@@ -150,12 +157,15 @@ Return a JSON with:
 - "urgency": one of [low, medium, high]
 Return ONLY valid JSON."""
 
-            response = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: self.model.generate_content(prompt)
+            response_text = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: self._generate(prompt)
             )
             import json
 
-            return json.loads(response.text.strip())
+            clean = response_text.strip()
+            if clean.startswith("```"):
+                clean = clean.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+            return json.loads(clean)
         except Exception:
             return self._offline_intent(text)
 
